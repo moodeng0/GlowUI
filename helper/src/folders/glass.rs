@@ -1,6 +1,6 @@
 //! Puts glass behind Explorer's windows, and keeps track of which ones have it.
 
-use super::{class, dark, look, lock, on_thread_of, paint, thread_of, top, top_of, windows_in};
+use super::{class, dark, look, lock, on_thread_of, paint, tasks, thread_of, top, top_of, windows_in};
 use crate::{
     log,
     notes::{FolderLook, extra, glass, window as which},
@@ -119,13 +119,20 @@ fn sort(window: HWND) -> i32 {
             })
             .unwrap_or(which::FOLDERS | which::CONTROL_PANEL),
         "#32770" | "OperationStatusWindow" => which::DIALOGS,
+        "TaskManagerWindow" => which::TASK_MANAGER,
         _ => 0,
     }
 }
 
 fn is_wanted(window: HWND, look: &FolderLook) -> bool {
     let sort = sort(window);
-    look.has_glass() && sort != 0 && sort & look.windows == sort && is_dark()
+    look.has_glass() && sort != 0 && sort & look.windows == sort && if sort == which::TASK_MANAGER { has_dark_title(window) } else { is_dark() }
+}
+
+/// Task Manager can be light or dark on its own.
+fn has_dark_title(window: HWND) -> bool {
+    let mut dark = 0_i32;
+    unsafe { DwmGetWindowAttribute(window, DARK_TITLE, &mut dark as *mut _ as _, 4).is_ok() && dark != 0 }
 }
 
 /// With a light theme there's no glass (see `paint`).
@@ -174,7 +181,7 @@ pub fn draw(look: FolderLook) -> i32 {
 
 /// Properties windows and the Control Panel are light even with a dark theme, so those need more than glass.
 fn needs_dark(window: HWND) -> bool {
-    sort(window) == which::DIALOGS || !windows_in(Some(window)).into_iter().any(|w| class(w) == TOP_BAR)
+    sort(window) == which::DIALOGS || sort(window) != which::TASK_MANAGER && !windows_in(Some(window)).into_iter().any(|w| class(w) == TOP_BAR)
 }
 
 pub fn window_came(window: HWND, is_shown: bool) {
@@ -215,7 +222,7 @@ pub fn window_came(window: HWND, is_shown: bool) {
                 put_on(top, &look);
             }
         }
-        if class(window) == TOP_BAR && look.has(extra::TOP_BAR) {
+        if matches!(class(window).as_str(), TOP_BAR | TASK_PAGES) && look.has(extra::TOP_BAR) {
             top::set(true);
         } else if sort(top) == which::DIALOGS || is_shown && needs_dark(top) {
             dark::put_on(window);
@@ -225,6 +232,8 @@ pub fn window_came(window: HWND, is_shown: bool) {
 
 /// The part of a folder window with the tabs, the address bar and the buttons
 const TOP_BAR: &str = "Microsoft.UI.Content.DesktopChildSiteBridge";
+/// The same in Task Manager. It makes these once, when it opens.
+const TASK_PAGES: &str = "Windows.UI.Composition.DesktopWindowContentBridge";
 
 pub fn has(window: HWND) -> bool {
     lock(&GLASS).as_ref().is_some_and(|all| all.contains_key(&(window as usize)))
@@ -249,6 +258,16 @@ fn put_on(window: HWND, look: &FolderLook) -> bool {
     if was_light {
         on_thread_of(window, &mut || dark::put_on_all(window));
     }
+    if sort(window) == which::TASK_MANAGER {
+        tasks::set_glass(window, true);
+    }
+    dress(window, look);
+    redraw(window);
+    was_light
+}
+
+/// Asks Windows for the glass itself.
+pub fn dress(window: HWND, look: &FolderLook) {
     // The frame has to be everywhere, because Windows draws the three buttons at the top on it.
     extend(window, ALL_FRAME);
     let is_mica = look.glass == glass::MICA;
@@ -260,8 +279,6 @@ fn put_on(window: HWND, look: &FolderLook) -> bool {
         extend(window, NO_FRAME);
         extend(window, ALL_FRAME);
     }
-    redraw(window);
-    was_light
 }
 
 /// Returns true if the window is light again.
@@ -271,7 +288,11 @@ fn take_off(window: HWND) -> bool {
     if is_light {
         on_thread_of(window, &mut || dark::take_off_all(window));
     }
-    let backdrop = if is_light { BACKDROP_AUTO } else { BACKDROP_TABS };
+    let is_tasks = sort(window) == which::TASK_MANAGER;
+    let backdrop = if is_light { BACKDROP_AUTO } else if is_tasks { BACKDROP_MICA } else { BACKDROP_TABS };
+    if is_tasks {
+        tasks::set_glass(window, false);
+    }
     let light_pages = lock(&LIGHT_PAGES).clone();
     for parts in light_pages.into_iter().map(|thread| parts_of(window, thread)) {
         if let Some(&first) = parts.first() {
@@ -284,8 +305,17 @@ fn take_off(window: HWND) -> bool {
     }
     set_accent(window, glass::NONE, 0);
     set_empty_frame(window, false);
+    if is_tasks {
+        set_frame_color(window, NO_COLOR); // it never has one
+    }
     set_backdrop(window, backdrop);
-    extend(window, NO_FRAME);
+    if is_tasks {
+        // Its frame covers everything from the top down. Windows does this again whenever it gets another size.
+        const ALL_THE_WAY_DOWN: i32 = 1111;
+        extend_by(window, &MARGINS { cyTopHeight: ALL_THE_WAY_DOWN, ..Default::default() });
+    } else {
+        extend(window, NO_FRAME);
+    }
     // Explorer puts its own frame back when it hears this.
     const COMPOSITION_CHANGED: u32 = 0x031E;
     unsafe { _ = PostMessageW(window, COMPOSITION_CHANGED, 0, 0) };
@@ -295,6 +325,7 @@ fn take_off(window: HWND) -> bool {
 
 // ---- What Windows draws behind a window ----
 
+pub const DARK_TITLE: u32 = 20;
 const BACKDROP: u32 = 38;
 const FRAME_COLOR: u32 = 35;
 /// What only we may set on a window that's glass
@@ -310,16 +341,20 @@ fn set_backdrop(window: HWND, kind: i32) {
     unsafe { _ = DwmSetWindowAttribute(window, BACKDROP, &kind as *const _ as _, 4) };
 }
 
+const NO_COLOR: u32 = 0xFFFFFFFE;
+const NORMAL_COLOR: u32 = 0xFFFFFFFF;
+
+fn set_frame_color(window: HWND, color: u32) {
+    unsafe { _ = DwmSetWindowAttribute(window, FRAME_COLOR, &color as *const _ as _, 4) };
+}
+
 /// A frame normally has a color of its own, which hides an accent. This takes the color out, and tells Windows that
 /// it may look through what's left.
 fn set_empty_frame(window: HWND, on: bool) {
-    const NO_COLOR: u32 = 0xFFFFFFFE;
-    const NORMAL_COLOR: u32 = 0xFFFFFFFF;
     const ENABLE: u32 = 1;
     const HAS_REGION: u32 = 2;
-    let color = if on { NO_COLOR } else { NORMAL_COLOR };
+    set_frame_color(window, if on { NO_COLOR } else { NORMAL_COLOR });
     unsafe {
-        let _ = DwmSetWindowAttribute(window, FRAME_COLOR, &color as *const _ as _, 4);
         // Blurs nothing, because the region is empty.
         let region = if on { CreateRectRgn(0, 0, -1, -1) } else { core::ptr::null_mut() };
         let behind = DWM_BLURBEHIND { dwFlags: if on { ENABLE | HAS_REGION } else { ENABLE }, fEnable: on.into(), hRgnBlur: region, fTransitionOnMaximized: false.into() };
@@ -334,8 +369,11 @@ const ALL_FRAME: i32 = -1;
 const NO_FRAME: i32 = 0;
 
 fn extend(window: HWND, by: i32) {
-    let margins = MARGINS { cxLeftWidth: by, cxRightWidth: by, cyTopHeight: by, cyBottomHeight: by };
-    unsafe { _ = DwmExtendFrameIntoClientArea(window, &margins) };
+    extend_by(window, &MARGINS { cxLeftWidth: by, cxRightWidth: by, cyTopHeight: by, cyBottomHeight: by });
+}
+
+fn extend_by(window: HWND, margins: &MARGINS) {
+    unsafe { _ = DwmExtendFrameIntoClientArea(window, margins) };
 }
 
 /// An older way to ask for glass. Unlike the backdrops it can have any color, and it stays when you use another window.
@@ -384,7 +422,7 @@ fn set_accent(window: HWND, glass: i32, color: u32) {
     }
 }
 
-fn redraw(window: HWND) {
+pub fn redraw(window: HWND) {
     const ALL: u32 = 0x1 | 0x4 | 0x80 | 0x400; // the whole window, background, everything in it, and the frame
     unsafe { _ = RedrawWindow(window, core::ptr::null(), core::ptr::null_mut(), ALL) };
 }

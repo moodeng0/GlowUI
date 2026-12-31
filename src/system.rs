@@ -6,7 +6,7 @@ use windows::{
         Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HGLOBAL, LPARAM, RECT},
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
         System::{Com::CoTaskMemFree, DataExchange::*, Memory::*, Registry::*, Threading::*},
-        UI::Shell::{FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+        UI::Shell::{FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_System, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
     },
     core::*,
 };
@@ -21,13 +21,19 @@ pub enum Folder {
     Local,
     StartMenu,
     Desktop,
+    /// Only an administrator can change what's in there.
+    ProgramFiles,
+    /// Windows' own programs
+    System,
 }
 
 pub fn folder(which: Folder) -> PathBuf {
     // Test copies keep everything in a folder of their own.
     #[cfg(feature = "film")]
-    if let Some(folder) = std::env::var_os("GLOWUI_TEST_FOLDER") {
-        let folder = PathBuf::from(folder).join(["Roaming", "Local", "Start menu", "Desktop"][which as usize]);
+    if let Some(folder) = std::env::var_os("GLOWUI_TEST_FOLDER")
+        && let Some(name) = ["Roaming", "Local", "Start menu", "Desktop", "Program files"].get(which as usize)
+    {
+        let folder = PathBuf::from(folder).join(name);
         let _ = std::fs::create_dir_all(&folder);
         return folder;
     }
@@ -36,6 +42,8 @@ pub fn folder(which: Folder) -> PathBuf {
         Folder::Local => FOLDERID_LocalAppData,
         Folder::StartMenu => FOLDERID_Programs,
         Folder::Desktop => FOLDERID_Desktop,
+        Folder::ProgramFiles => FOLDERID_ProgramFiles,
+        Folder::System => FOLDERID_System,
     };
     unsafe {
         let Ok(path) = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None) else { return PathBuf::new() };

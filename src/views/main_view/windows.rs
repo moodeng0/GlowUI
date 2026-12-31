@@ -21,6 +21,7 @@ impl MainView {
         let look = &mut self.draft.windows;
         let is_on = look.glass != Glass::Normal;
         let half = (w - 24.0) / 2.0;
+        let about_tasks = if self.tasks.is_free { "All of its pages" } else { "Asks for permission once" };
         let top = y;
         ui.enabled(is_on, |ui| {
             ui.heading("Use it on", if is_on { "" } else { "Pick a glass first" }, x, y, half);
@@ -31,6 +32,7 @@ impl MainView {
                 ("\u{E770}", "Control Panel", "The old settings", &mut look.control_panel),
                 ("\u{E946}", "Small windows", "Properties, copying and so on", &mut look.dialogs),
                 ("\u{E713}", "Settings app", "Always a bit blurred", &mut look.settings_app),
+                ("\u{E9D9}", "Task Manager", about_tasks, &mut look.task_manager),
             ] {
                 ui.switch_row(rect(x, y, half, ROW), icon, name, words, value);
                 y += ROW + GAP;

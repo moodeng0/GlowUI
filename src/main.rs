@@ -19,5 +19,8 @@ fn main() {
     if words.first().is_some_and(|word| word == "--film") {
         return film::run(&words[1..]);
     }
+    if let Some(worked) = folders::permission::answer(&words) {
+        std::process::exit(!worked as i32);
+    }
     app::run(&words);
 }

@@ -127,6 +127,15 @@ impl Film {
                 self.view.message(NEWS, rest.parse().unwrap_or(0), 0);
                 self.draw(None)
             }
+            "tasks" => {
+                self.view.message(crate::app::TASK_NEWS, rest.parse().unwrap_or(0), 0);
+                self.draw(None)
+            }
+            // Opens something that search can find, by its number.
+            "found" => {
+                self.view.message(crate::app::OPEN_FOUND, rest.parse().unwrap_or(0), 0);
+                self.draw(None)
+            }
             "wait" => {
                 let frames = (rest.parse::<f32>().unwrap_or(0.0) / STEP).round() as u32;
                 (0..frames).try_for_each(|_| {

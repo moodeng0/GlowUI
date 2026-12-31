@@ -13,20 +13,27 @@ pub const TOP_BAR_ID: u128 = 0xA4C1F0D2_3B7E_4E58_9A35_6D0C8E51B7F4;
 
 /// Explorer keeps an old helper until it restarts, so raise this after any change to the helper.
 /// Each version has its own notes, so an old one just sleeps.
-pub const VERSION: i32 = 2;
+pub const VERSION: i32 = 3;
 
 /// The full name of one of the shared things:
 /// - "Notes": the memory itself
 /// - "Asked" and "Answered": wake the other one up
 /// - "Here": GlowUI holds on to it while it runs. When the helper can take it, GlowUI is gone.
 pub fn name(process: u32, what: &str) -> String {
-    let version = option_env!("GLOWUI_DEV").map_or(VERSION.to_string(), String::from);
+    let version = if what.starts_with(TASKS) { TASKS_VERSION } else { VERSION };
+    let version = option_env!("GLOWUI_DEV").map_or(version.to_string(), String::from);
     format!("Local\\GlowUI.{version}.{process}.{what}")
 }
 
 /// Goes in front of the names above
 pub const TASKBAR: &str = "";
 pub const FOLDERS: &str = "Folders";
+pub const TASKS: &str = "Tasks";
+
+/// Task Manager has a version of its own. Windows runs it as administrator, so its helper sits where only an
+/// administrator can change it. Raising this means that everyone has to say yes to Windows again, so only do that if
+/// the notes for it change, or if its helper needs a fix.
+pub const TASKS_VERSION: i32 = 1;
 
 macro_rules! notes {
     ($name:ident: $($(#[$doc:meta])* $field:ident: $kind:ty,)*) => {
@@ -547,6 +554,48 @@ notes! {
     scroll_time: AtomicI32,
 }
 
+// These come from a program with fewer rights than Task Manager, so there's nothing in here but plain numbers.
+notes! {
+    TaskNotes:
+    /// helper: which version is running
+    version: AtomicI32,
+    /// helper: how many windows have glass
+    found: AtomicI32,
+    /// helper: the last request it finished
+    answered: AtomicI32,
+    /// GlowUI: goes up with every request
+    asked: AtomicI32,
+    /// GlowUI: one of the kinds of glass below
+    glass: AtomicI32,
+    /// GlowUI: how strong, red, green, blue
+    color: AtomicU32,
+}
+
+/// How Task Manager looks
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TaskLook {
+    pub glass: i32,
+    pub color: u32,
+}
+
+impl TaskLook {
+    pub fn read(notes: &TaskNotes) -> Self {
+        // It never does anything with a number it doesn't know.
+        let glass = Some(notes.glass.load(SeqCst)).filter(|kind| (glass::NONE..=glass::SOLID).contains(kind)).unwrap_or(glass::NONE);
+        Self { glass, color: notes.color.load(SeqCst) }
+    }
+
+    pub fn write(&self, notes: &TaskNotes) {
+        notes.glass.store(self.glass, SeqCst);
+        notes.color.store(self.color, SeqCst);
+    }
+
+    /// The same, the way the part for folder windows wants to hear it
+    pub fn for_folders(self) -> FolderLook {
+        FolderLook { glass: self.glass, color: self.color, windows: window::TASK_MANAGER, extras: extra::TOP_BAR, ..Default::default() }
+    }
+}
+
 pub mod glass {
     pub const NONE: i32 = 0;
     pub const CLEAR: i32 = 1;
@@ -563,6 +612,7 @@ pub mod window {
     pub const CONTROL_PANEL: i32 = 2;
     /// Properties, copying and so on
     pub const DIALOGS: i32 = 4;
+    pub const TASK_MANAGER: i32 = 8;
 }
 
 pub mod extra {

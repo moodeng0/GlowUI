@@ -5,7 +5,7 @@
 //! but glass. So all that's needed is to paint black where Explorer wants to paint its dark gray. White letters stay
 //! white. This can't work with a light theme, because black letters would disappear.
 
-use super::{dark, glass::{Paints, is_glass_thread, paints}, imports::{self, Swap}};
+use super::{dark, tasks, glass::{Paints, is_glass_thread, paints}, imports::{self, Swap}};
 use crate::{log, notes::extra, windows::*};
 use core::ffi::c_void;
 use std::sync::{
@@ -15,7 +15,7 @@ use std::sync::{
 use windows_core::*;
 
 /// The modules that paint what's in a folder window or a dialog
-const MODULES: [&str; 8] = ["dui70.dll", "duser.dll", "comctl32.dll", "explorerframe.dll", "shell32.dll", "windows.storage.dll", "comdlg32.dll", "explorer.exe"];
+const MODULES: [&str; 10] = ["dui70.dll", "duser.dll", "comctl32.dll", "explorerframe.dll", "shell32.dll", "windows.storage.dll", "comdlg32.dll", "explorer.exe", "taskmgr.exe", "chartv.dll"];
 
 type FillRectFn = unsafe extern "system" fn(HDC, *const RECT, HBRUSH) -> i32;
 type ExtTextOutFn = unsafe extern "system" fn(HDC, i32, i32, u32, *const RECT, PCWSTR, u32, *const i32) -> BOOL;
@@ -54,6 +54,10 @@ static THEME: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static THEME_EX: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 pub fn start() {
+    if *super::IS_TASK_MANAGER {
+        // This part of Windows wants a frame of its own every time the window gets another size.
+        imports::swap(&["uxtheme.dll"], &[Swap { library: w!("dwmapi.dll"), name: c"DwmExtendFrameIntoClientArea", number: None, ours: frame as _, real: &FRAME }]);
+    }
     imports::swap(
         &MODULES,
         &[
@@ -69,6 +73,7 @@ pub fn start() {
             Swap { library: w!("uxtheme.dll"), name: c"DrawThemeParentBackground", number: None, ours: parent as _, real: &PARENT },
             Swap { library: w!("uxtheme.dll"), name: c"DrawThemeParentBackgroundEx", number: None, ours: parent_ex as _, real: &PARENT_EX },
             Swap { library: w!("uxtheme.dll"), name: c"DrawThemeTextEx", number: None, ours: theme_text as _, real: &THEME_TEXT },
+            Swap { library: w!("user32.dll"), name: c"SetLayeredWindowAttributes", number: None, ours: tasks::set_layered as _, real: &tasks::SET_LAYERED },
             Swap { library: w!("dwmapi.dll"), name: c"DwmExtendFrameIntoClientArea", number: None, ours: frame as _, real: &FRAME },
             Swap { library: w!("dwmapi.dll"), name: c"DwmSetWindowAttribute", number: None, ours: attribute as _, real: &ATTRIBUTE },
             Swap { library: w!("uxtheme.dll"), name: c"BufferedPaintSetAlpha", number: None, ours: set_alpha as _, real: &SET_ALPHA },
@@ -360,8 +365,23 @@ unsafe extern "system" fn frame(window: HWND, margins: *const MARGINS) -> HRESUL
 unsafe extern "system" fn attribute(window: HWND, which: u32, value: *const c_void, size: u32) -> HRESULT {
     unsafe {
         let real: AttributeFn = core::mem::transmute(ATTRIBUTE.load(Relaxed));
-        log!("attribute {which} of {} {}", super::class(window), super::glass::has(window));
-        if super::glass::OURS.contains(&which) && super::glass::has(window) { HRESULT(0) } else { real(window, which, value, size) }
+        if !super::glass::has(window) {
+            let done = real(window, which, value, size);
+            if which == super::glass::DARK_TITLE && *super::IS_TASK_MANAGER {
+                super::look_again(); // it may be dark from now on
+            }
+            return done;
+        }
+        if super::glass::OURS.contains(&which) {
+            return HRESULT(0);
+        }
+        let done = real(window, which, value, size);
+        if which == super::glass::DARK_TITLE && *super::IS_TASK_MANAGER {
+            // It sets this again before some of its pages, and Windows forgets the rest then.
+            super::glass::dress(window, &super::look());
+            super::look_again(); // or it's light now
+        }
+        done
     }
 }
 

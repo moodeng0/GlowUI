@@ -2,7 +2,7 @@
 //! background Windows 11 paints on the taskbar and draws glass in its place. It does the same for folder windows.
 //! The programs behind quick settings and the notification center can have a helper of their own.
 
-use super::notes::{self, FolderLook, FolderNotes, HELPER_ID, Look, Notes, Song, VERSION};
+use super::notes::{self, FolderLook, FolderNotes, HELPER_ID, Look, Notes, Song, TASKS_VERSION, TaskLook, TaskNotes, VERSION};
 use crate::system::{self, Folder};
 use std::{
     fs,
@@ -24,7 +24,7 @@ use windows::{
 };
 
 /// Made by build.ps1.
-static HELPER: &[u8] = include_bytes!(env!("GLOWUI_HELPER"));
+pub static HELPER: &[u8] = include_bytes!(env!("GLOWUI_HELPER"));
 
 /// "ALL APPLICATION PACKAGES": the programs Windows keeps in a sandbox. The notification center is one of those.
 const SANDBOXED: &str = "S-1-15-2-1";
@@ -106,10 +106,12 @@ fn sandbox_of(process: u32) -> Option<String> {
     }
 }
 
-/// What the notes for the taskbar and the ones for folder windows have in common.
+/// What the notes for the taskbar, for folder windows and for Task Manager have in common.
 pub trait Shared: 'static {
     /// Goes in front of the names, so the two don't mix
     const WHOSE: &'static str;
+    /// The version of the helper that understands them
+    const VERSION: i32;
     type Look;
     fn write(&self, look: &Self::Look);
     fn version(&self) -> &AtomicI32;
@@ -117,13 +119,14 @@ pub trait Shared: 'static {
     fn asked(&self) -> &AtomicI32;
     fn answered(&self) -> &AtomicI32;
     #[cfg(any(debug_assertions, feature = "film"))]
-    fn keep_log(&self) -> &AtomicI32;
+    fn keep_log(&self) -> Option<&AtomicI32>;
 }
 
 macro_rules! shared {
-    ($notes:ty, $look:ty, $whose:expr) => {
+    ($notes:ty, $look:ty, $whose:expr, $version:expr $(, $log:ident)?) => {
         impl Shared for $notes {
             const WHOSE: &'static str = $whose;
+            const VERSION: i32 = $version;
             type Look = $look;
             fn write(&self, look: &$look) {
                 look.write(self);
@@ -141,14 +144,15 @@ macro_rules! shared {
                 &self.answered
             }
             #[cfg(any(debug_assertions, feature = "film"))]
-            fn keep_log(&self) -> &AtomicI32 {
-                &self.keep_log
+            fn keep_log(&self) -> Option<&AtomicI32> {
+                None$(.or(Some(&self.$log)))?
             }
         }
     };
 }
-shared!(Notes, Look, notes::TASKBAR);
-shared!(FolderNotes, FolderLook, notes::FOLDERS);
+shared!(Notes, Look, notes::TASKBAR, VERSION, keep_log);
+shared!(FolderNotes, FolderLook, notes::FOLDERS, VERSION, keep_log);
+shared!(TaskNotes, TaskLook, notes::TASKS, TASKS_VERSION);
 
 /// The line between GlowUI and the helper in one program. Keep it on the thread that made it.
 pub struct Line<T: Shared = Notes> {
@@ -201,7 +205,7 @@ impl<T: Shared> Line<T> {
 
     /// True if a helper is running in that program already.
     pub fn is_there(&self) -> bool {
-        self.notes.version().load(SeqCst) == VERSION
+        self.notes.version().load(SeqCst) == T::VERSION
     }
 
     /// Asks for a look and returns the number of the request.
@@ -212,7 +216,9 @@ impl<T: Shared> Line<T> {
         }
         self.notes.write(look);
         #[cfg(any(debug_assertions, feature = "film"))]
-        self.notes.keep_log().store(std::env::var_os("GLOWUI_LOG").is_some() as i32, SeqCst);
+        if let Some(keep_log) = self.notes.keep_log() {
+            keep_log.store(std::env::var_os("GLOWUI_LOG").is_some() as i32, SeqCst);
+        }
         let request = self.notes.asked().fetch_add(1, SeqCst) + 1;
         let _ = unsafe { SetEvent(self.asked) };
         request
@@ -228,6 +234,54 @@ impl<T: Shared> Line<T> {
             unsafe { WaitForSingleObject(self.answered, 250) };
         }
         Some(self.notes.found().load(SeqCst))
+    }
+}
+
+/// The way in for windows of any kind
+impl<T: Shared> Line<T> {
+    /// Starts the helper in the program this window belongs to, if it isn't there yet. Windows has a way to listen to
+    /// the messages of a window, and loads the helper there for it. As soon as it runs we stop listening.
+    pub fn start_with(&self, window: HWND, file: &Path) -> bool {
+        const PATIENCE: Duration = Duration::from_secs(5);
+        if self.is_there() {
+            return true;
+        }
+        unsafe {
+            let Ok(module) = LoadLibraryW(&HSTRING::from(file.as_os_str())) else { return false };
+            let started = (|| {
+                let hook = GetProcAddress(module, s!("Hook"))?;
+                let hook: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT = std::mem::transmute(hook);
+                let thread = GetWindowThreadProcessId(window, None);
+                let listening = SetWindowsHookExW(WH_GETMESSAGE, Some(hook), Some(module.into()), thread).ok()?;
+                let clock = Instant::now();
+                while !self.is_there() && clock.elapsed() < PATIENCE {
+                    let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0)); // so there's something to hear
+                    WaitForSingleObject(self.answered, 100);
+                }
+                let _ = UnhookWindowsHookEx(listening);
+                Some(self.is_there())
+            })();
+            let _ = FreeLibrary(module);
+            started.unwrap_or(false)
+        }
+    }
+}
+
+impl Line<TaskNotes> {
+    /// The line that GlowUI made before, or nothing if it didn't.
+    pub fn find(process: u32) -> Result<Self> {
+        let name = notes::name(process, &format!("{}Notes", notes::TASKS));
+        unsafe { CloseHandle(OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(name))?)? };
+        Self::open(process)
+    }
+
+    /// Waits for the helper when someone else starts it. True if it came.
+    pub fn arrives(&self, within: Duration) -> bool {
+        let clock = Instant::now();
+        while !self.is_there() && clock.elapsed() < within {
+            thread::sleep(Duration::from_millis(50));
+        }
+        self.is_there()
     }
 }
 
@@ -266,32 +320,8 @@ impl Line<Notes> {
 }
 
 impl Line<FolderNotes> {
-    /// Starts the helper in the program this window belongs to, if it isn't there yet. Windows has a way to listen to
-    /// the messages of a window, and loads the helper there for it. As soon as it runs we stop listening.
     pub fn start(&self, window: HWND) -> bool {
-        const PATIENCE: Duration = Duration::from_secs(5);
-        if self.is_there() {
-            return true;
-        }
-        let Some(file) = file() else { return false };
-        unsafe {
-            let Ok(module) = LoadLibraryW(&HSTRING::from(file.as_os_str())) else { return false };
-            let started = (|| {
-                let hook = GetProcAddress(module, s!("Hook"))?;
-                let hook: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT = std::mem::transmute(hook);
-                let thread = GetWindowThreadProcessId(window, None);
-                let listening = SetWindowsHookExW(WH_GETMESSAGE, Some(hook), Some(module.into()), thread).ok()?;
-                let clock = Instant::now();
-                while !self.is_there() && clock.elapsed() < PATIENCE {
-                    let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0)); // so there's something to hear
-                    WaitForSingleObject(self.answered, 100);
-                }
-                let _ = UnhookWindowsHookEx(listening);
-                Some(self.is_there())
-            })();
-            let _ = FreeLibrary(module);
-            started.unwrap_or(false)
-        }
+        file().is_some_and(|file| self.start_with(window, file))
     }
 }
 

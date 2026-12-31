@@ -5,7 +5,7 @@ use std::{sync::{LazyLock, Mutex, MutexGuard, atomic::{AtomicI32, Ordering::SeqC
 use windows_core::*;
 
 /// The name of the program we're in, in small letters
-fn program() -> String {
+pub fn program() -> String {
     std::env::current_exe().unwrap_or_default().file_name().unwrap_or_default().to_string_lossy().to_lowercase()
 }
 

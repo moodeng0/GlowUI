@@ -60,6 +60,20 @@ impl MainView {
             ui.again();
         }
 
+        if self.tasks.is_given {
+            y += 14.0;
+            ui.heading("Permission", "", x, y, w);
+            y += 30.0;
+            ui.enabled(self.tasks.permission != Permission::Asking, |ui| {
+                if ui.link_row(row(&mut y), "\u{E9D9}", "Take back the permission for Task Manager", "Windows asks one more time, and then it looks normal again.", None) {
+                    settings.windows.task_manager = false;
+                    (self.draft.windows.task_manager, self.applied.windows.task_manager) = (false, false);
+                    is_changed = true;
+                    self.workers.tasks.take_back();
+                }
+            });
+        }
+
         y += 14.0;
         ui.heading("About", concat!("GlowUI ", env!("CARGO_PKG_VERSION")), x, y, w);
         y += 30.0;

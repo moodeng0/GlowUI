@@ -21,7 +21,7 @@
 
 GlowUI changes how Windows 11 looks. It makes your windows see-through, puts the song you're playing on the taskbar with its lyrics, makes a theme out of your wallpaper, and gives you new cursors and widgets. Everything [Glowbar](https://github.com/moodeng0/Glowbar) does is in it too.
 
-Every page has a picture of what you'll get, on your own wallpaper. Your PC only changes when you click **Apply**.
+Every page has a picture of what you'll get, on your own wallpaper. Your PC only changes when you click **Apply**. If you can't find something, start typing and the search takes you there.
 
 It's one small file of about 2.5 MB. There are no ads, no tracking and nothing to sign up for.
 
@@ -38,6 +38,7 @@ It's one small file of about 2.5 MB. There are no ads, no tracking and nothing t
 
 - **Glass for File Explorer.** Clear, blurred, deep, Mica or a solid color, with the tabs and the address bar included.
 - **The rest of Windows too.** The Settings app, Properties, the Run box, copying files and the Control Panel.
+- **Task Manager.** Glass on all of its pages. Windows asks for your permission once, because Task Manager runs as administrator. It's off until you turn it on.
 - **Any color.** Pick one and choose how strong it is.
 - **See-through apps.** Pick any open app and make its whole window see-through.
 
@@ -92,7 +93,7 @@ GlowUI is new and has only been tested on one PC so far. If something acts up, p
 - Smooth scrolling works in the list of files, not in the folder tree on the left.
 - Big folders take a moment to count. Their size shows up when it's done.
 - The old right-click menu shows up after you restart your PC.
-- Task Manager keeps its own look. It runs as administrator, and Windows doesn't let other apps change it.
+- Task Manager only gets glass while its own theme is dark. You can take back the permission for it on the **Settings** page of GlowUI.
 - Not every song has lyrics, and some only have them without the right times. Those don't show up.
 
 ## How it works
@@ -100,6 +101,8 @@ GlowUI is new and has only been tested on one PC so far. If something acts up, p
 Windows has no settings for most of this, so GlowUI loads a small helper into Windows Explorer, the program behind folders and the taskbar. The helper paints glass where the background was, and fills in the sizes of folders. When GlowUI closes, the helper puts everything back.
 
 If you turn on glass for the pop-ups, the Windows programs behind those (StartMenuExperienceHost, SearchHost, ShellHost and ShellExperienceHost) get the helper too. So does the Settings app (SystemSettings) if you pick glass for it.
+
+Task Manager runs as administrator, so a normal program can't reach it. If you turn on glass for it and say yes when Windows asks, GlowUI puts a copy of itself and the helper in `Program Files\GlowUI`, and adds a task to the Windows Task Scheduler that starts this copy. The task has no schedule. GlowUI starts it when you open Task Manager, it loads the helper there, and then it closes again. The rest of GlowUI doesn't run as administrator. Taking back the permission or removing GlowUI deletes the copy and the task.
 
 ## Privacy
 

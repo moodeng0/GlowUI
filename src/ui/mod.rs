@@ -91,6 +91,27 @@ pub struct Node {
     pub range: Option<(f64, f64)>,
 }
 
+/// Something that search wants to show you
+pub struct Wanted {
+    /// More than one with a | between them. The first one that's there is it.
+    names: &'static str,
+    pub found: Option<Found>,
+}
+
+pub struct Found {
+    /// 0 is best
+    score: usize,
+    /// All of it, even if it's scrolled away
+    pub area: Rect,
+    pub id: Id,
+}
+
+impl Wanted {
+    pub fn new(names: &'static str) -> Self {
+        Self { names, found: None }
+    }
+}
+
 /// What a window remembers between one drawing and the next.
 #[derive(Default)]
 pub struct State {
@@ -109,6 +130,8 @@ pub struct State {
     /// Places in the title bar where the mouse should work instead of moving the window
     pub busy_places: Vec<Rect>,
     pub nodes: Vec<Node>,
+    /// While this is set, the controls that are drawn say if they're the one (see `Ui::notice`).
+    pub wanted: Option<Wanted>,
     /// Things that have to wait until the window is done drawing
     pub wishes: Vec<crate::app::Wish>,
     /// A screen reader asked for this control to be clicked
@@ -339,8 +362,20 @@ impl<'a> Ui<'a> {
         self.state.order.pop();
     }
 
+    /// Every control and every heading passes by here, in case it's the one that search wants to show.
+    pub fn notice(&mut self, id: Id, name: &str, area: Rect) {
+        let Some(wanted) = &mut self.state.wanted else { return };
+        let Some(at) = wanted.names.split('|').position(|n| n == name) else { return };
+        // A heading can have the same name as the control below it, and has no id.
+        let score = at * 2 + (id == 0) as usize;
+        if wanted.found.as_ref().is_none_or(|found| score < found.score) {
+            wanted.found = Some(Found { score, area, id });
+        }
+    }
+
     /// Tells screen readers about a control.
     pub fn describe(&mut self, id: Id, role: Role, name: &str, area: Rect, value: String, is_on: bool) {
+        self.notice(id, name, area);
         let area = self.clip.iter().fold(area, |a, c| a.overlap(c));
         self.state.nodes.push(Node { id, group: 0, role, name: name.to_string(), value, is_on, is_enabled: self.enabled, area, range: None });
     }

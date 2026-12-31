@@ -3,6 +3,7 @@
 
 use crate::{
     extras::cursors,
+    folders::permission,
     settings::{Settings, set_starts_with_windows},
     system::{self, Folder, Value},
     taskbar::helper,
@@ -182,7 +183,8 @@ pub fn open_app() {
 
 // ---- Removing ----
 
-pub fn remove(also_settings: bool) -> std::result::Result<(), String> {
+/// Returns false if you didn't let it take out the part for Task Manager.
+pub fn remove(also_settings: bool) -> std::result::Result<bool, String> {
     close_running_copy()?;
     set_starts_with_windows(false, &app());
     let _ = fs::remove_file(shortcut_in(Folder::StartMenu));
@@ -198,13 +200,15 @@ pub fn remove(also_settings: bool) -> std::result::Result<(), String> {
     if also_settings {
         Settings::delete_all();
     }
+    // This one sits in a folder that only an administrator can change.
+    let left_some = permission::is_given() && permission::take_back().is_err();
     // Windows Explorer keeps the helper open until it closes, so what can't be deleted now goes at the next sign-in.
     let helper = helper::folder();
     if helper.exists() && fs::remove_dir_all(&helper).is_err() {
         system::write(&next_sign_in(), "GlowUI", Value::Text(format!("cmd.exe /d /c rmdir /s /q \"{}\"", helper.display())));
     }
     system::remove_all(&apps_list());
-    Ok(())
+    Ok(!left_some)
 }
 
 /// A program can't delete itself while it's running, so this leaves a small hidden command behind that

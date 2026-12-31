@@ -31,8 +31,9 @@ impl Ui<'_> {
     }
 
     /// The name of a part of the window, with a thin line after it.
-    pub fn heading(&self, words: &str, hint: &str, x: f32, y: f32, width: f32) {
+    pub fn heading(&mut self, words: &str, hint: &str, x: f32, y: f32, width: f32) {
         let (mut used, height) = self.paint.measure(words, HEADING);
+        self.notice(0, words, rect(x, y, width, height));
         self.paint.text(words, rect(x, y, width, height), HEADING, Align::Left, TEXT);
         if !hint.is_empty() {
             let (wide, _) = self.paint.measure(hint, NORMAL);
@@ -110,6 +111,7 @@ impl Ui<'_> {
     /// A row with two or more choices, such as Glass / Solid. Returns the one that was just picked.
     pub fn choices(&mut self, name: &str, area: Rect, words: &[&str], chosen: usize) -> Option<usize> {
         let group = id(name);
+        self.notice(group, name, area);
         self.paint.fill(area, 7.0, black(0.25 * self.strength()));
         let inner = area.inset(2.0);
         let wide = inner.w / words.len() as f32;
@@ -249,6 +251,20 @@ impl Ui<'_> {
     }
 }
 
+impl Scroll {
+    pub fn now(&self) -> f32 {
+        self.now
+    }
+
+    /// Glides to a part of it, if you can't see all of that already. `part` counts from the very top.
+    pub fn show(&mut self, view: Rect, part: Rect) {
+        const AROUND: f32 = 16.0;
+        if part.y - AROUND < self.to || part.bottom() + AROUND > self.to + view.h {
+            self.to = part.middle() - view.h / 2.0;
+        }
+    }
+}
+
 /// How far something is scrolled down.
 #[derive(Clone, Copy, Default)]
 pub struct Scroll {
@@ -295,6 +311,7 @@ impl Ui<'_> {
 
     /// A row with something of its own on the right side, `room` wide.
     pub fn row(&mut self, area: Rect, icon: &str, name: &str, words: &str, room: f32) -> Rect {
+        self.notice(0, name, area);
         self.plate(area, icon, name, words, false, room)
     }
 
@@ -308,6 +325,23 @@ impl Ui<'_> {
         self.describe(me, Role::Check, name, area, words.to_string(), *is_on);
         let place = self.plate(area, icon, name, words, touch.is_over, 44.0);
         self.draw_switch(me, rect(place.right() - 40.0, place.middle() - 10.0, 40.0, 20.0), *is_on, touch.is_over);
+        if touch.has_focus {
+            self.focus_ring(area, 8.0);
+        }
+        touch.is_clicked
+    }
+
+    /// Something that search found. Two of them can have the same name, so each has a number.
+    pub fn found_row(&mut self, number: usize, area: Rect, icon: &str, name: &str, words: &str, is_lit: bool) -> bool {
+        let me = id("found").wrapping_add(number as u64 * 16);
+        let touch = self.touch(me, area, Pointer::Hand);
+        self.describe(me, Role::Button, name, area, words.to_string(), is_lit);
+        let place = self.plate(area, icon, name, words, touch.is_over || is_lit, 40.0);
+        self.paint.text("\u{E76C}", place, Font::icons(11.0), Align::Right, SOFT);
+        let lit = self.glide(me ^ 2, is_lit as u8 as f32, 24.0);
+        if lit > 0.0 {
+            self.paint.outline(area, 8.0, 1.3, Ink::corner_to_corner(area, &ACCENT.map(|(at, c)| (at, c.with(0.8 * lit)))));
+        }
         if touch.has_focus {
             self.focus_ring(area, 8.0);
         }
@@ -639,6 +673,35 @@ impl Ui<'_> {
     /// A box to type in. Shows `text` until you click it. Returns what you typed, each time it changes.
     pub fn text_box(&mut self, name: &str, area: Rect, text: &str, most: usize) -> Option<String> {
         self.any_box(name, area, text, most, Font::new(14.0), 10.0)
+    }
+
+    /// The same for searching, with a button that clears it.
+    pub fn search_box(&mut self, name: &str, area: Rect, text: &str, most: usize) -> Option<String> {
+        let mut changed = self.any_box(name, area, text, most, NORMAL, 34.0);
+        let is_empty = changed.as_deref().unwrap_or(text).is_empty();
+        self.paint.text("\u{E721}", rect(area.x + 11.0, area.y, 16.0, area.h), Font::icons(13.0), Align::Center, SOFT);
+        if is_empty {
+            self.paint.text(name, area.inset_by(34.0, 0.0), NORMAL, Align::Left, SOFT);
+            self.paint.text("Ctrl+F", area.inset_by(12.0, 0.0), SMALL, Align::Right, SOFT.with(0.7));
+            return changed;
+        }
+        let clear = rect(area.right() - 30.0, area.y + 3.0, 27.0, area.h - 6.0);
+        let me = id("Clear search");
+        let touch = self.touch(me, clear, Pointer::Arrow);
+        self.describe(me, Role::Button, "Clear search", clear, String::new(), false);
+        if touch.is_over {
+            self.paint.fill(clear, 5.0, CONTROL_OVER);
+        }
+        self.paint.text("\u{E711}", clear, Font::icons(10.0), Align::Center, TEXT);
+        if touch.has_focus {
+            self.paint.outline(clear, 5.0, 2.0, white(1.0));
+        }
+        if touch.is_clicked {
+            self.state.editor.owner = 0;
+            self.focus(id(name));
+            changed = Some(String::new());
+        }
+        changed
     }
 
     /// The same without a box around it, until you type in it.

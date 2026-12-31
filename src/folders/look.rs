@@ -55,6 +55,8 @@ pub struct WindowLook {
     pub dialogs: bool,
     /// Windows' own Settings
     pub settings_app: bool,
+    /// Off until you ask for it, because Windows wants your permission for this one
+    pub task_manager: bool,
 }
 
 impl WindowLook {
@@ -67,10 +69,16 @@ impl WindowLook {
         control_panel: true,
         dialogs: true,
         settings_app: true,
+        task_manager: false,
     };
 
     pub fn is_on(&self) -> bool {
-        self.glass != Glass::Normal && (self.folders || self.control_panel || self.dialogs || self.settings_app)
+        self.glass != Glass::Normal && (self.folders || self.control_panel || self.dialogs || self.settings_app || self.task_manager)
+    }
+
+    /// The same glass and color, on the windows of another one
+    pub fn on(&self, which: &WindowLook) -> WindowLook {
+        WindowLook { glass: self.glass, color: self.color, tint: self.tint, ..*which }
     }
 
     /// How much of the color you see

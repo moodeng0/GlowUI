@@ -7,19 +7,20 @@ mod imports;
 mod paint;
 mod scroll;
 mod sizes;
+mod tasks;
 mod top;
 
 use crate::{
     listen::{self, FOREVER, Line},
     log,
-    notes::{self, FolderLook, FolderNotes, extra},
+    notes::{self, FolderLook, FolderNotes, TaskLook, TaskNotes, extra},
     safely,
     windows::*,
 };
 use std::{
     sync::{
         LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering::{Relaxed, SeqCst}},
+        atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering::{Relaxed, SeqCst}},
     },
     thread,
     time::Duration,
@@ -27,6 +28,10 @@ use std::{
 use windows_core::*;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// The same code can run in Task Manager, which is made a lot like a folder window.
+static IS_TASK_MANAGER: LazyLock<bool> = LazyLock::new(|| crate::search::program() == "taskmgr.exe");
+/// Wakes up the thread that listens to GlowUI
+static ASKED: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
 /// How everything should look right now
 static LOOK: Mutex<FolderLook> = Mutex::new(FolderLook { glass: 0, color: 0, windows: 0, extras: 0, scroll_reach: 100, scroll_time: 0 });
 
@@ -66,13 +71,31 @@ fn stay() {
 }
 
 fn listen() -> Result<()> {
-    let Some(Line::<FolderNotes> { notes, asked, answered, here }) = listen::open(notes::FOLDERS) else { return Ok(()) };
-    let mut watch: HWINEVENTHOOK = core::ptr::null_mut();
-    notes.version.store(notes::VERSION, SeqCst);
-    loop {
-        let request = notes.asked.load(SeqCst);
+    if *IS_TASK_MANAGER {
+        let Some(line) = listen::open::<TaskNotes>(notes::TASKS) else { return Ok(()) };
+        // There's never a log here: this runs as administrator, and anyone can put something else in its place.
+        log::KEEP.store(cfg!(feature = "dev"), Relaxed);
+        let notes = line.notes;
+        notes.version.store(notes::TASKS_VERSION, SeqCst);
+        return work(&line, [&notes.asked, &notes.answered, &notes.found], || TaskLook::read(notes).for_folders(), || TaskLook::default().write(notes));
+    }
+    let Some(line) = listen::open::<FolderNotes>(notes::FOLDERS) else { return Ok(()) };
+    let notes = line.notes;
+    let read = || {
         log::KEEP.store(notes.keep_log.load(SeqCst) != 0, Relaxed);
-        let look = FolderLook::read(notes);
+        FolderLook::read(notes)
+    };
+    notes.version.store(notes::VERSION, SeqCst);
+    work(&line, [&notes.asked, &notes.answered, &notes.found], read, || FolderLook::default().write(notes))
+}
+
+/// Does what GlowUI asks for, forever. `forget` clears the notes, for when GlowUI is gone.
+fn work<T>(line: &Line<T>, [asked, answered, found]: [&AtomicI32; 3], read: impl Fn() -> FolderLook, forget: impl Fn()) -> Result<()> {
+    let mut watch: HWINEVENTHOOK = core::ptr::null_mut();
+    ASKED.store(line.asked, SeqCst);
+    loop {
+        let request = asked.load(SeqCst);
+        let look = read();
         *lock(&LOOK) = look;
         log!("folders: {look:X?}");
         if look.is_normal() != watch.is_null() {
@@ -81,18 +104,26 @@ fn listen() -> Result<()> {
         }
         safely("folder sizes", || sizes::set(look.has(extra::FOLDER_SIZES)));
         scroll::set(look.has(extra::SMOOTH_SCROLLING));
-        notes.found.store(safely("folders", || Ok(glass::draw(look))).unwrap_or(0), SeqCst);
-        notes.answered.store(request, SeqCst);
-        unsafe { _ = SetEvent(answered) };
+        found.store(safely("folders", || Ok(glass::draw(look))).unwrap_or(0), SeqCst);
+        answered.store(request, SeqCst);
+        unsafe { _ = SetEvent(line.answered) };
 
         // Nothing is different, so there's nothing to undo when GlowUI closes.
-        let waits = [asked, here];
+        let waits = [line.asked, line.here];
         let count = if look.is_normal() { 1 } else { 2 };
         if unsafe { WaitForMultipleObjects(count, waits.as_ptr(), false.into(), FOREVER) } != 0 {
-            unsafe { _ = ReleaseMutex(here) };
+            unsafe { _ = ReleaseMutex(line.here) };
             log!("GlowUI has closed");
-            FolderLook::default().write(notes);
+            forget();
         }
+    }
+}
+
+/// Goes through all windows again, like when GlowUI asks for something.
+fn look_again() {
+    let asked = ASKED.load(SeqCst);
+    if !asked.is_null() {
+        unsafe { _ = SetEvent(asked) };
     }
 }
 

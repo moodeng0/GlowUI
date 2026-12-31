@@ -7,7 +7,7 @@ use crate::{
         weather::Station,
         widgets::{self, Places, Widgets, same_place, screen_at},
     },
-    folders::{look::for_helper, settings_app::SettingsStyler, styler::{FolderStyler, is_explorers}},
+    folders::{look::for_helper, settings_app::SettingsStyler, styler::{FolderStyler, is_explorers}, task_manager::{self, TaskNews, TaskStyler}},
     settings::{STARTED_BY_WINDOWS, Settings},
     setup, system,
     taskbar::styler::{News, State, Styler, popups_behind},
@@ -85,6 +85,12 @@ pub const SONG: u32 = WM_APP + 4;
 pub const BACKUP: u32 = WM_APP + 5;
 /// You picked pictures. `App::take_pictures` has them, and the number says what they're for.
 pub const PICTURES: u32 = WM_APP + 6;
+/// The thread for Task Manager has news.
+pub const TASK_NEWS: u32 = WM_APP + 7;
+
+/// For tests: opens something that search can find.
+#[cfg(feature = "film")]
+pub const OPEN_FOUND: u32 = WM_APP + 50;
 
 pub type Shared<T> = Rc<RefCell<T>>;
 
@@ -93,6 +99,7 @@ pub struct Workers {
     pub taskbar: Styler,
     pub folders: FolderStyler,
     pub settings_app: SettingsStyler,
+    pub tasks: TaskStyler,
     pub player: Player,
     pub weather: Station,
 }
@@ -100,7 +107,7 @@ pub struct Workers {
 impl Workers {
     #[cfg(feature = "film")]
     pub fn pretend() -> Self {
-        Self { taskbar: Styler::pretend(), folders: FolderStyler::pretend(), settings_app: SettingsStyler::pretend(), player: Player::pretend(), weather: Station::pretend() }
+        Self { taskbar: Styler::pretend(), folders: FolderStyler::pretend(), settings_app: SettingsStyler::pretend(), tasks: TaskStyler::pretend(), player: Player::pretend(), weather: Station::pretend() }
     }
 
     /// Only listens to your music while something shows it.
@@ -117,6 +124,7 @@ impl Workers {
 enum AllNews {
     Taskbar(News),
     Folders(State),
+    Tasks(TaskNews),
     Song,
     Weather,
 }
@@ -178,11 +186,12 @@ fn run_app(words: &[String]) {
         let _ = sender.send(news);
         unsafe { _ = PostMessageW(Some(HWND(inbox as _)), NEWS, WPARAM(0), LPARAM(0)) };
     };
-    let (to_folders, to_music, to_weather) = (tell.clone(), tell.clone(), tell.clone());
+    let (to_folders, to_tasks, to_music, to_weather) = (tell.clone(), tell.clone(), tell.clone(), tell.clone());
     let workers = Rc::new(Workers {
         taskbar: Styler::start(inbox, move |news| tell(AllNews::Taskbar(news))),
         folders: FolderStyler::start(move |state| to_folders(AllNews::Folders(state))),
         settings_app: SettingsStyler::start(),
+        tasks: TaskStyler::start(move |news| to_tasks(AllNews::Tasks(news))),
         player: Player::start(move || to_music(AllNews::Song)),
         weather: Station::new(move || to_weather(AllNews::Weather)),
     });
@@ -194,6 +203,7 @@ fn run_app(words: &[String]) {
         workers.taskbar.apply(settings.look(), settings.corner(), settings.music, None);
         workers.folders.apply(for_helper(&settings.windows, &settings.explorer));
         workers.settings_app.apply(&settings.windows);
+        workers.tasks.apply(&settings.windows, false);
         workers.listen(&settings.music, &settings.widgets);
         settings.apps.apply();
     }
@@ -242,6 +252,7 @@ impl App {
                     self.tray.tip(w!("GlowUI closed Glowbar"), w!("Both change your taskbar, so only one can run. Everything Glowbar does is in GlowUI too."));
                 }
                 AllNews::Folders(state) => self.main.tell(FOLDER_NEWS, state as usize, 0),
+                AllNews::Tasks(news) => self.main.tell(TASK_NEWS, news.permission as usize, news.is_free as isize | (news.is_given as isize) << 1),
                 AllNews::Song => {
                     self.workers.taskbar.song(self.workers.player.now());
                     self.main.tell(SONG, 0, 0);
@@ -284,6 +295,7 @@ impl App {
         Apps::default().apply(); // nothing is see-through anymore
         self.workers.folders.stop();
         self.workers.settings_app.stop();
+        self.workers.tasks.stop();
         self.workers.taskbar.stop();
         unsafe { PostQuitMessage(0) };
     }
@@ -444,6 +456,9 @@ fn watch_front_window() -> HWINEVENTHOOK {
         }
         if settings.windows.is_on() && class_of(window) == "ApplicationFrameWindow" {
             app.workers.settings_app.opened();
+        }
+        if settings.windows.task_manager && class_of(window) == task_manager::CLASS {
+            app.workers.tasks.opened();
         }
         if is_explorers(window.0 as isize) {
             app.workers.folders.check();

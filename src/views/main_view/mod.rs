@@ -7,6 +7,7 @@ mod face;
 mod home;
 mod music;
 mod options;
+mod search;
 mod taskbar;
 mod widgets;
 mod windows;
@@ -15,9 +16,9 @@ pub use music::cover;
 
 use super::{DEEP, SKY, bar_picture::BarPicture, color_picker::ColorPicker, dark_layer, light, logo, uses_glass, wallpaper::Wallpaper};
 use crate::{
-    app::{self, BACKUP, FOLDER_NEWS, NEWS, PICTURES, Pictures, SONG, Shared, USE_NORMAL, Wish, Workers},
+    app::{self, BACKUP, FOLDER_NEWS, NEWS, PICTURES, Pictures, SONG, Shared, TASK_NEWS, USE_NORMAL, Wish, Workers},
     extras::{apps::{self, Apps}, cursors::Cursors, music::Music, palette::Found, scheme::{self, Scheme}, widgets::Widgets},
-    folders::{look::{Extras, Glass, WindowLook, for_helper}, options::Options},
+    folders::{look::{Extras, Glass, WindowLook, for_helper}, options::Options, task_manager::{Permission, TaskNews}},
     settings::{Settings, starts_with_windows},
     system,
     taskbar::{
@@ -25,7 +26,7 @@ use crate::{
         place::Place,
         styler::{State, is_supported},
     },
-    ui::{Pointer, Role, Ui, id, paint::*, widgets::*, window::View},
+    ui::{Event, Key, Pointer, Role, Ui, Wanted, id, paint::*, widgets::*, window::View},
 };
 use std::{path::PathBuf, rc::Rc};
 use windows_numerics::Matrix3x2;
@@ -84,7 +85,7 @@ impl Draft {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Home,
     Windows,
@@ -112,6 +113,14 @@ impl Page {
         (Page::Widgets, "Widgets", "\u{F246}", "Small things on your desktop. Drag them where you like."),
         (Page::Options, "Settings", "\u{E713}", "How GlowUI itself works. These change right away."),
     ];
+
+    fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(page, ..)| *page == self).map_or("", |(_, name, ..)| name)
+    }
+
+    fn icon(self) -> &'static str {
+        Self::ALL.iter().find(|(page, ..)| *page == self).map_or("", |(_, _, icon, _)| icon)
+    }
 }
 
 pub struct MainView {
@@ -123,10 +132,12 @@ pub struct MainView {
     applied: Draft,
     state: State,
     folder_state: State,
+    tasks: TaskNews,
     is_moving: bool,
     could_not_move: bool,
     page: Page,
     scroll: Scroll,
+    search: search::Search,
     wallpaper: Wallpaper,
     picture: BarPicture,
     pickers: Pickers,
@@ -173,6 +184,8 @@ const FOOTER: f32 = 62.0;
 const EDGE: f32 = 28.0;
 const SIDE: f32 = 196.0;
 const RIGHT_SIDE: f32 = 316.0;
+/// How wide the box at the top is
+const SEARCH: f32 = 320.0;
 /// How high a row with a switch is, and how far apart they are
 const ROW: f32 = 54.0;
 const GAP: f32 = 6.0;
@@ -194,6 +207,8 @@ fn tiles(ui: &mut Ui, group: &str, words: &[String], chosen: usize, area: Rect, 
     const HIGH: f32 = 32.0;
     const APART: f32 = 6.0;
     let wide = (area.w - APART * (columns - 1) as f32) / columns as f32;
+    let high = words.len().div_ceil(columns) as f32 * (HIGH + APART) - APART;
+    ui.notice(id(group), group, Rect { h: high, ..area });
     let mut picked = None;
     for (i, word) in words.iter().enumerate() {
         let me = id(group).wrapping_add(16 * (i as u64 + 1));
@@ -215,7 +230,7 @@ fn tiles(ui: &mut Ui, group: &str, words: &[String], chosen: usize, area: Rect, 
             picked = Some(i);
         }
     }
-    (picked, words.len().div_ceil(columns) as f32 * (HIGH + APART) - APART)
+    (picked, high)
 }
 
 impl MainView {
@@ -239,10 +254,12 @@ impl MainView {
             applied,
             state: State::Normal,
             folder_state: State::Normal,
+            tasks: TaskNews::default(),
             is_moving: false,
             could_not_move: false,
             page: Page::Home,
             scroll: Scroll::default(),
+            search: search::Search::default(),
             wallpaper: Wallpaper::default(),
             picture: BarPicture::default(),
             pickers,
@@ -269,6 +286,11 @@ impl MainView {
 
     fn has_failed(&self) -> bool {
         [self.state, self.folder_state].iter().any(|s| matches!(s, State::Failed | State::StoppedToBeSafe))
+    }
+
+    /// Task Manager should have glass, but Windows wants to ask you first. That can also happen again after an update.
+    fn needs_permission(&self) -> bool {
+        self.tasks.permission == Permission::Missing
     }
 
     /// Makes everything real, and remembers it.
@@ -314,6 +336,9 @@ impl MainView {
         }
         if new.apps != old.apps {
             new.apps.apply();
+        }
+        if changed(Page::Windows) || self.tasks.permission != Permission::Fine {
+            self.workers.tasks.apply(&new.windows, true);
         }
         if changed(Page::Windows) || changed(Page::Explorer) || self.folder_state != State::On {
             self.workers.folders.apply(for_helper(&new.windows, &new.explorer));
@@ -418,11 +443,13 @@ impl MainView {
     fn draw_tabs(&mut self, ui: &mut Ui, area: Rect) {
         const HIGH: f32 = 36.0;
         const STEP: f32 = 40.0;
+        let is_searching = self.search.is_on();
         for (i, (page, name, icon, _)) in Page::ALL.into_iter().enumerate() {
             // Settings stays at the bottom.
             let y = if page == Page::Options { area.bottom() - 12.0 - HIGH } else { area.y + 6.0 + i as f32 * STEP };
             let place = rect(area.x + 10.0, y, area.w - 20.0, HIGH);
-            if page == self.page {
+            let is_chosen = page == self.page && !is_searching;
+            if is_chosen {
                 // The light on the side slides to the page you're on, and gets longer on the way.
                 let (quick, slow) = (ui.glide(id("tab light"), y, 22.0), ui.glide(id("tab light") ^ 2, y, 12.0));
                 let (top, bottom) = (quick.min(slow) + 9.0, quick.max(slow) + HIGH - 9.0);
@@ -430,7 +457,8 @@ impl MainView {
                 light(ui.paint, rect(bar.x - 14.0, bar.y - 10.0, 31.0, bar.h + 20.0), SKY, 0.4);
                 ui.paint.fill(bar, 1.5, Ink::down(bar, &ACCENT));
             }
-            if ui.side_tab(name, icon, place, page == self.page) {
+            if ui.side_tab(name, icon, place, is_chosen) {
+                self.search.clear();
                 self.go_to(page);
                 ui.again();
             }
@@ -441,6 +469,9 @@ impl MainView {
     }
 
     fn draw_page(&mut self, ui: &mut Ui, area: Rect) {
+        if self.search.is_on() {
+            return self.draw_found(ui, area);
+        }
         let Some((_, name, _, words)) = Page::ALL.into_iter().find(|(page, ..)| *page == self.page) else { return };
         if std::mem::take(&mut self.is_new_page) {
             ui.start(id("page"), 0.0);
@@ -461,6 +492,14 @@ impl MainView {
     }
 
     fn draw_page_content(&mut self, ui: &mut Ui, below: Rect) {
+        let view = match self.page {
+            Page::Taskbar | Page::Clock | Page::Popups => rect(below.right() - RIGHT_SIDE, below.y, RIGHT_SIDE, below.h),
+            _ => below,
+        };
+        self.with_spot(ui, view, |me, ui| me.draw_page_parts(ui, below));
+    }
+
+    fn draw_page_parts(&mut self, ui: &mut Ui, below: Rect) {
         // These three have a picture that stays in place, and only their right side can scroll.
         match self.page {
             Page::Taskbar => return self.draw_taskbar(ui, below),
@@ -491,6 +530,9 @@ impl MainView {
         if self.could_not_move {
             return ("This version of Windows can't move the taskbar yet. Try Windows Update.", BAD);
         }
+        if self.tasks.permission == Permission::Asking {
+            return ("Windows is asking for your permission, for Task Manager", WAITING);
+        }
         if self.is_changed() {
             return ("Not applied yet", WAITING);
         }
@@ -510,6 +552,12 @@ impl MainView {
         if self.state == State::Failed {
             return ("Windows didn't let GlowUI change the taskbar", BAD);
         }
+        match self.tasks.permission {
+            Permission::Missing => return ("Task Manager needs your permission first", WAITING),
+            Permission::Declined => return ("Everything is on except Task Manager, because Windows needs a yes for that", WAITING),
+            Permission::Failed => return ("Windows didn't let GlowUI change Task Manager", BAD),
+            _ => {}
+        }
         let on = &self.applied;
         let has_more = !on.widgets.list.is_empty() || on.apps.is_on || on.cursors.set != Default::default();
         if either(State::On) || has_more { ("Your look is on", GOOD) } else { ("Everything is normal", QUIET) }
@@ -520,9 +568,10 @@ impl MainView {
         ui.paint.fill(area, 0.0, black(0.18));
         ui.paint.fill(rect(area.x, area.y, area.w, 1.0), 0.0, white(0.1));
         let (is_changed, tries_again) = (self.is_changed(), !self.is_changed() && self.has_failed());
-        let name = if tries_again { "Try again" } else { "Apply" };
+        let must_allow = !is_changed && self.needs_permission();
+        let name = if must_allow { "Allow" } else if tries_again { "Try again" } else { "Apply" };
         let apply = rect(area.right() - EDGE - 104.0, area.middle() - 17.0, 104.0, 34.0);
-        ui.enabled(!self.is_moving && (is_changed || tries_again), |ui| {
+        ui.enabled(!self.is_moving && self.tasks.permission != Permission::Asking && (is_changed || tries_again || must_allow), |ui| {
             if ui.main_button(name, apply) {
                 self.apply(Some(ui));
             }
@@ -540,6 +589,14 @@ impl MainView {
         ui.state.status = words.to_string();
         ui.paint.dot(area.x + EDGE + 4.0, area.middle(), 8.0, dot);
         ui.paint.text(words, rect(area.x + EDGE + 17.0, area.y, end - area.x - EDGE - 29.0, area.h), NORMAL, Align::Left, TEXT);
+    }
+
+    /// Without your permission the switch can't stay on.
+    fn forget_task_manager(&mut self) {
+        (self.draft.windows.task_manager, self.applied.windows.task_manager) = (false, false);
+        let mut settings = self.settings.borrow_mut();
+        settings.windows.task_manager = false;
+        settings.save();
     }
 
     /// Everything back to how Windows does it.
@@ -570,9 +627,13 @@ impl View for MainView {
         ui.paint.fill(side, 0.0, black(0.14));
         ui.paint.fill(rect(SIDE, 0.0, 1.0, side.h), 0.0, white(0.07));
         self.draw_title(ui);
+        self.draw_search(ui, rect(((ui.width - SEARCH) / 2.0).round(), 10.0, SEARCH, 31.0));
         self.draw_tabs(ui, rect(0.0, TITLE, SIDE, side.h - TITLE));
         self.draw_page(ui, rect(SIDE + EDGE, TITLE, ui.width - SIDE - 2.0 * EDGE, ui.height - TITLE - FOOTER));
         self.draw_footer(ui, rect(0.0, ui.height - FOOTER, ui.width, FOOTER));
+        if self.search.is_on() {
+            ui.state.status = self.search.status();
+        }
         if before != (self.draft.clone(), self.page) {
             ui.again();
         }
@@ -594,7 +655,7 @@ impl View for MainView {
         self.open_apps = apps::open_now();
     }
 
-    fn message(&mut self, message: u32, w: usize, _: isize) {
+    fn message(&mut self, message: u32, w: usize, l: isize) {
         let state = || [State::Normal, State::Working, State::On, State::Failed, State::StoppedToBeSafe].into_iter().find(|&s| s as usize == w).unwrap_or(State::Normal);
         match (message, w) {
             (NEWS, 10 | 11) => {
@@ -605,6 +666,13 @@ impl View for MainView {
             }
             (NEWS, _) => self.state = state(),
             (FOLDER_NEWS, _) => self.folder_state = state(),
+            (TASK_NEWS, _) => {
+                let permission = Permission::ALL.into_iter().find(|&p| p as usize == w).unwrap_or_default();
+                self.tasks = TaskNews { permission, is_free: l & 1 != 0, is_given: l & 2 != 0 };
+                if matches!(permission, Permission::Declined | Permission::Failed) {
+                    self.forget_task_manager();
+                }
+            }
             (USE_NORMAL, _) => {
                 self.use_normal();
                 self.apply(None);
@@ -645,6 +713,8 @@ impl View for MainView {
                 }
             }
             (SONG, _) => {}
+            #[cfg(feature = "film")]
+            (app::OPEN_FOUND, _) => self.open_entry(w),
             _ => {}
         }
     }

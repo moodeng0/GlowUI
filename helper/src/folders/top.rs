@@ -2,7 +2,7 @@
 //! Explorer and is made like a web page, out of pieces with names. Windows has a way to look at those pieces and change
 //! them, made for finding problems in apps. We take the background off a few of them.
 
-use super::{lock, on_thread_of, thread_of, windows_in};
+use super::{lock, on_thread_of, tasks, thread_of, windows_in};
 use crate::{entry::{self, Site}, log, notes, safely, windows::*};
 use std::{
     sync::{Mutex, atomic::{AtomicBool, AtomicI32, Ordering::SeqCst}},
@@ -23,6 +23,24 @@ const PIECES: [(&str, &str, &str); 9] = [
     ("Border", "LeftBottomBorderLine", "Border.BorderBrush"),
     ("Border", "RightBottomBorderLine", "Border.BorderBrush"),
 ];
+
+/// What the pieces of a program are made with
+struct Made {
+    library: PCWSTR,
+    /// How the names of its ways in start
+    end: &'static str,
+    brush: &'static str,
+    pieces: &'static [(&'static str, &'static str, &'static str)],
+}
+
+fn made() -> Made {
+    if *super::IS_TASK_MANAGER {
+        Made { library: w!("Windows.UI.Xaml.dll"), end: "VisualDiagConnection", brush: "Windows.UI.Xaml.Media.SolidColorBrush", pieces: &[] }
+    } else {
+        Made { library: w!("Microsoft.Internal.FrameworkUdk.dll"), end: "WinUIVisualDiagConnection", brush: "Microsoft.UI.Xaml.Media.SolidColorBrush", pieces: &PIECES }
+    }
+}
+
 /// The row of buttons. In some versions of Windows the piece with its background has no name, but it's right inside this.
 const BUTTONS: &str = "CommandBarControl_Wave1";
 
@@ -103,7 +121,8 @@ fn look() -> Result<()> {
 
 /// Asks Windows for a way in. It answers by calling `connected`.
 fn connect() -> Option<Site> {
-    if !entry::ask(w!("Microsoft.Internal.FrameworkUdk.dll"), "WinUIVisualDiagConnection", notes::TOP_BAR_ID) {
+    let made = made();
+    if !entry::ask(made.library, made.end, notes::TOP_BAR_ID) {
         return None; // no window with a new top is open
     }
     let clock = Instant::now();
@@ -159,6 +178,27 @@ impl Changed {
     }
 }
 
+/// Forgets the pieces of a thread that are gone. They may only be touched there.
+fn forget_gone(thread: u32) {
+    let gone: Vec<Changed> = lock(&CHANGED).extract_if(.., |c| c.thread == thread && c.piece.0.upgrade().is_none()).collect();
+    drop(gone);
+}
+
+/// Paints a piece of Task Manager with nothing, without asking for a way in first.
+pub fn clear_here(piece: &IInspectable) -> Result<()> {
+    if !IS_ON.load(SeqCst) {
+        return Ok(());
+    }
+    let property = Panel::BackgroundProperty()?;
+    let before = crate::xaml::local(piece, &property).map(Brush);
+    let nothing = SolidColorBrush::CreateInstanceWithColor(Color::default())?;
+    piece.cast::<IDependencyObject>()?.SetValue(&property, &nothing)?;
+    let thread = unsafe { GetCurrentThreadId() };
+    forget_gone(thread);
+    lock(&CHANGED).push(Changed { thread, piece: Piece(piece.downgrade()?), property: "Grid.Background", before });
+    Ok(())
+}
+
 struct Service(IVisualTreeService2);
 unsafe impl Send for Service {}
 unsafe impl Sync for Service {}
@@ -201,17 +241,15 @@ impl Finder {
         unsafe {
             let thread = GetCurrentThreadId();
             let element = service.cast::<IXamlDiagnostics>()?.GetIInspectableFromHandle(piece)?;
-            // Forget what's gone, and see if this one was done already. Pieces may only be touched on their own thread.
-            let is_mine = |c: &mut Changed| c.thread == thread;
-            let gone: Vec<Changed> = lock(&CHANGED).extract_if(.., |c| is_mine(c) && c.piece.0.upgrade().is_none()).collect();
-            drop(gone);
-            if lock(&CHANGED).iter_mut().any(|c| is_mine(c) && c.property == property && c.piece.0.upgrade().as_ref() == Some(&element)) {
+            forget_gone(thread);
+            // This one may be done already.
+            if lock(&CHANGED).iter().any(|c| c.thread == thread && c.property == property && c.piece.0.upgrade().as_ref() == Some(&element)) {
                 return Ok(());
             }
             let mut index = 0;
             service.GetPropertyIndex(piece, &HSTRING::from(property), &mut index).ok()?;
             let before = self.value_of(piece, index);
-            let nothing = service.CreateInstance(&BSTR::from("Microsoft.UI.Xaml.Media.SolidColorBrush"), &BSTR::from("#00000000"))?;
+            let nothing = service.CreateInstance(&BSTR::from(made().brush), &BSTR::from("#00000000"))?;
             service.SetProperty(piece, nothing, index).ok()?;
             lock(&CHANGED).push(Changed { thread, piece: Piece(element.downgrade()?), property, before });
         }
@@ -225,13 +263,26 @@ impl IVisualTreeServiceCallback_Impl for Finder_Impl {
         if change == 0 {
             let (kind, name) = (String::from_utf16_lossy(&element.Type), String::from_utf16_lossy(&element.Name));
             log!("piece {kind} #{name} {:X} in {:X}", element.Handle, relation.Parent);
+            #[cfg(feature = "dev")]
+            if *super::IS_TASK_MANAGER && crate::log::KEEP.load(SeqCst) && let Ok(e) = unsafe { self.service.0.cast::<IXamlDiagnostics>().and_then(|d| d.GetIInspectableFromHandle(element.Handle)) }.and_then(|e| e.cast::<FrameworkElement>()) {
+                log!("behind {:X} {kind} #{name} {}x{} {}", element.Handle, e.ActualWidth().unwrap_or(0.0), e.ActualHeight().unwrap_or(0.0), crate::xaml::behind(&e));
+            }
             let kind = kind.rsplit('.').next().unwrap_or_default();
             if kind == BUTTONS {
                 lock(&self.buttons).push(element.Handle);
             } else if kind == "Grid" && lock(&self.buttons).contains(&relation.Parent) {
                 safely("the buttons", || self.clear(element.Handle, "Grid.Background"));
             }
-            for (_, _, property) in PIECES.iter().filter(|(k, n, _)| *k == kind && *n == name) {
+            if *super::IS_TASK_MANAGER && matches!(kind, "Grid" | tasks::PLACE) {
+                safely("a page of Task Manager", || {
+                    let piece = unsafe { self.service.0.cast::<IXamlDiagnostics>()?.GetIInspectableFromHandle(element.Handle)? };
+                    if kind == tasks::PLACE {
+                        return tasks::found_place(piece);
+                    }
+                    if name.is_empty() && tasks::is_background(&piece) { self.clear(element.Handle, "Grid.Background") } else { Ok(()) }
+                });
+            }
+            for (_, _, property) in made().pieces.iter().filter(|(k, n, _)| *k == kind && *n == name) {
                 safely(&name, || self.clear(element.Handle, property));
             }
         }

@@ -50,9 +50,8 @@ fn title(window: HWND, dark: bool) {
     if is_folder(window) {
         return; // that one is always right
     }
-    const DARK_TITLE: u32 = 20;
     let dark = dark as i32;
-    unsafe { _ = DwmSetWindowAttribute(window, DARK_TITLE, &dark as *const _ as _, 4) };
+    unsafe { _ = DwmSetWindowAttribute(window, super::glass::DARK_TITLE, &dark as *const _ as _, 4) };
 }
 
 /// The Control Panel is a folder window too. Its top is dark already, only the page isn't.

@@ -24,7 +24,7 @@ pub struct SetupView {
     starts: bool,
     on_desktop: bool,
     also_settings: bool,
-    result: Option<Receiver<Result<(), String>>>,
+    result: Option<Receiver<Result<bool, String>>>,
     /// From 0 to 1
     progress: f32,
     /// Seconds since the window opened, for the logo that floats around
@@ -53,7 +53,7 @@ impl SetupView {
         let (sender, result) = channel();
         let (is_removing, starts, on_desktop, also_settings) = (self.is_removing, self.starts, self.on_desktop, self.also_settings);
         thread::spawn(move || {
-            let _ = sender.send(if is_removing { setup::remove(also_settings) } else { setup::install(starts, on_desktop) });
+            let _ = sender.send(if is_removing { setup::remove(also_settings) } else { setup::install(starts, on_desktop).map(|_| true) });
         });
         self.result = Some(result);
         self.step = Step::Working;
@@ -65,9 +65,11 @@ impl SetupView {
         let Some(result) = self.result.as_ref().and_then(|r| r.try_recv().ok()) else { return };
         self.result = None;
         match result {
-            Ok(()) => {
+            Ok(is_all) => {
                 self.step = Step::Finished;
-                self.note = if self.is_removing {
+                self.note = if !is_all {
+                    "Windows looks like it did before. A small part for Task Manager is still in Program Files, and does nothing without GlowUI."
+                } else if self.is_removing {
                     "Windows looks like it did before."
                 } else {
                     "Pick a theme, then click Apply. If you use another app that changes the taskbar, close it first."

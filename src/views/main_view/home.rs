@@ -8,9 +8,9 @@ use crate::{
 };
 
 /// A look for windows, taskbar, pop-ups, cursors and widgets together. To add one, copy a line and change it.
-struct Theme {
-    name: &'static str,
-    words: &'static str,
+pub(super) struct Theme {
+    pub name: &'static str,
+    pub words: &'static str,
     bar: Look,
     windows: (Glass, u32, f64),
     cursors: CursorSet,
@@ -19,7 +19,7 @@ struct Theme {
 }
 
 #[rustfmt::skip]
-const THEMES: [Theme; 8] = [
+pub(super) const THEMES: [Theme; 8] = [
     Theme { name: "Windows", words: "The way it came", bar: Look::NORMAL, windows: (Glass::Normal, 0x101826, 0.45), cursors: CursorSet::Windows, accent: (0x5CF0FF, 0x5B7CFF) },
     Theme { name: "Glow", words: "Deep blue glass", bar: bar(Style::Blur, 0x2146D8, 0.36, Shape::Floating), windows: (Glass::Blur, 0x0B1B4A, 0.5), cursors: CursorSet::Glow, accent: (0x5CF0FF, 0x4B5BFF) },
     Theme { name: "Crystal", words: "As clear as it gets", bar: bar(Style::Clear, 0xFFFFFF, 0.0, Shape::Full), windows: (Glass::Clear, 0x080C14, 0.45), cursors: CursorSet::Snow, accent: (0xFFFFFF, 0xB9CBE4) },
@@ -41,7 +41,8 @@ impl Theme {
 
     fn put_on(&self, draft: &mut Draft) {
         draft.look = self.bar;
-        draft.windows = self.windows();
+        // Which windows you wanted stays the way it was.
+        draft.windows = self.windows().on(&draft.windows);
         draft.corner.popups = Popups { style: self.bar.style, ..Popups::NORMAL };
         draft.cursors.set = self.cursors;
         let look = &mut draft.widgets;
@@ -51,7 +52,7 @@ impl Theme {
 
     fn is_on(&self, draft: &Draft) -> bool {
         let windows = self.windows();
-        let same_windows = if windows.glass == Glass::Normal { draft.windows.glass == Glass::Normal } else { draft.windows == windows };
+        let same_windows = if windows.glass == Glass::Normal { draft.windows.glass == Glass::Normal } else { draft.windows == windows.on(&draft.windows) };
         self.bar.looks_like(&draft.look) && same_windows && draft.corner.popups.style == self.bar.style && draft.cursors.set == self.cursors
     }
 }
@@ -65,7 +66,7 @@ impl Scheme {
         let (one, two) = self.accent;
         draft.look = self.bar;
         // Which windows you wanted stays the way it was.
-        draft.windows = WindowLook { glass: self.glass, color: self.color, tint: self.tint, ..draft.windows };
+        draft.windows = self.windows().on(&draft.windows);
         let popups = &mut draft.corner.popups;
         (popups.style, popups.has_own_color) = (self.bar.style, false);
         let face = &mut draft.corner.face;
@@ -106,9 +107,11 @@ impl MainView {
 
         let (x, w) = (picture.right() + 20.0, plate.right() - picture.right() - 36.0);
         let mut y = plate.y + 14.0;
-        ui.paint.text("Made from your wallpaper", rect(x, y, w, 22.0), HEADING, Align::Left, TEXT);
-        // The colors in it
-        for (i, color) in scheme::swatches(&self.colors).into_iter().enumerate() {
+        let name = "Made from your wallpaper";
+        ui.paint.text(name, rect(x, y, w, 22.0), HEADING, Align::Left, TEXT);
+        // The colors in it, as many as fit next to that
+        let room = (w - ui.paint.measure(name, HEADING).0 - 8.0).max(0.0) / 20.0;
+        for (i, color) in scheme::swatches(&self.colors).into_iter().take(room as usize).enumerate() {
             let (cx, cy) = (plate.right() - 26.0 - i as f32 * 20.0, y + 11.0);
             ui.paint.dot(cx, cy, 15.0, color);
             ui.paint.ring(cx, cy, 15.0, 1.0, white(0.3));

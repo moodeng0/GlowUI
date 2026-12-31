@@ -71,11 +71,8 @@ pub fn place(of: &FrameworkElement, seen_from: &FrameworkElement) -> Result<[f64
 }
 
 #[cfg(feature = "dev")]
-pub fn write_down(from: &FrameworkElement, root: &FrameworkElement, depth: usize) {
-    let [x, y, w, h] = place(from, root).unwrap_or_default();
-    let seen = from.cast::<IUIElement>().and_then(|e| Ok((e.Opacity()?, e.Visibility()?.0))).unwrap_or_default();
-    let text = from.cast::<TextBlock>().and_then(|t| Ok(format!(" \"{}\" size {}", t.Text()?, t.FontSize()?))).unwrap_or_default();
-    let behind = [Panel::BackgroundProperty(), Border::BackgroundProperty(), Control::BackgroundProperty(), ContentPresenter::BackgroundProperty()]
+pub fn behind(from: &FrameworkElement) -> String {
+    [Panel::BackgroundProperty(), Border::BackgroundProperty(), Control::BackgroundProperty(), ContentPresenter::BackgroundProperty()]
         .into_iter()
         .flatten()
         .filter_map(|p| from.cast::<IDependencyObject>().ok()?.GetValue(&p).ok())
@@ -84,7 +81,15 @@ pub fn write_down(from: &FrameworkElement, root: &FrameworkElement, depth: usize
             Err(_) => format!(" [{}]", kind(&b)),
         })
         .next()
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "dev")]
+pub fn write_down(from: &FrameworkElement, root: &FrameworkElement, depth: usize) {
+    let [x, y, w, h] = place(from, root).unwrap_or_default();
+    let seen = from.cast::<IUIElement>().and_then(|e| Ok((e.Opacity()?, e.Visibility()?.0))).unwrap_or_default();
+    let text = from.cast::<TextBlock>().and_then(|t| Ok(format!(" \"{}\" size {}", t.Text()?, t.FontSize()?))).unwrap_or_default();
+    let behind = behind(from);
     log!("{:indent$}{} #{} at {x:.0},{y:.0} {w:.0}x{h:.0} opacity {:.2}{}{behind}{text}", "", kind(from), name(from), seen.0, if seen.1 == 0 { "" } else { " HIDDEN" }, indent = depth * 2);
     if depth < 40 {
         children(from).for_each(|child| write_down(&child, root, depth + 1));
