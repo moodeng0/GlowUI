@@ -10,6 +10,7 @@ use crate::{
     folders::look::{Extras, WindowLook},
     system::{self, Folder, Value},
     taskbar::look::{CORNER, ClockStyle, Corner, Face, GAP, Look, PopupEdge, Popups, Quick, Shape, Style, TimeColor, read_hex, to_hex},
+    updates::Updates,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
@@ -24,6 +25,9 @@ pub struct Settings {
     pub transparency: f64,
     pub ambient_glow: bool,
     pub has_shown_tray_tip: bool,
+    pub updates: Updates,
+    /// The new version you already got a message about
+    pub told_about: String,
 
     // The look you applied last
     style: String,
@@ -83,6 +87,8 @@ impl Default for Settings {
             transparency: 50.0,
             ambient_glow: true,
             has_shown_tray_tip: false,
+            updates: Updates::Ask,
+            told_about: String::new(),
             style: String::new(),
             color: String::new(),
             tint: 0.0,
@@ -193,6 +199,7 @@ impl Settings {
         self.use_glass = fresh.use_glass;
         self.transparency = fresh.transparency;
         self.ambient_glow = fresh.ambient_glow;
+        self.updates = fresh.updates;
     }
 
     // ---- Saving and loading ----

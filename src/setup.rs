@@ -51,7 +51,7 @@ fn apps_list() -> String {
 fn next_sign_in() -> String {
     format!(r"{}\RunOnce", system::WINDOWS)
 }
-const HIDDEN: u32 = 0x08000000;
+const NO_WINDOW: u32 = 0x08000000;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -75,10 +75,12 @@ fn this_file() -> PathBuf {
 /// True for a finished copy that isn't the installed one, such as a download.
 /// While you're building GlowUI, cargo has a file of its own next to it, and then it just runs as the app.
 pub fn is_setup_copy() -> bool {
-    let this = this_file();
+    !is_installed_copy() && !this_file().with_file_name(".cargo-lock").exists()
+}
+
+pub fn is_installed_copy() -> bool {
     // The same file can be written in more than one way, so let Windows look it up.
-    let is_installed = matches!((this.canonicalize(), app().canonicalize()), (Ok(this), Ok(app)) if this == app);
-    !is_installed && !this.with_file_name(".cargo-lock").exists()
+    matches!((this_file().canonicalize(), app().canonicalize()), (Ok(this), Ok(app)) if this == app)
 }
 
 pub fn size() -> u64 {
@@ -176,9 +178,78 @@ fn add_to_apps_list() {
     }
 }
 
+/// Where files go that can't be deleted yet, because something still uses them. Windows cleans this folder up too.
+fn leftovers() -> PathBuf {
+    system::folder(Folder::Local).join("Temp").join("GlowUI")
+}
+
+fn move_away(app: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(leftovers())?;
+    let old = (1..).map(|number| leftovers().join(format!("Old GlowUI {number}.exe"))).find(|path| !path.exists()).unwrap_or_default();
+    fs::rename(app, &old)?;
+    Ok(old)
+}
+
+/// Deletes old copies that aren't running anymore.
+pub fn clear_leftovers() {
+    let _ = fs::remove_dir_all(leftovers());
+}
+
 /// Opens the installed app the way clicking its shortcut would, even if setup is running as administrator.
 pub fn open_app() {
     let _ = Command::new("explorer.exe").raw_arg(format!("\"{}\"", app().display())).spawn();
+}
+
+// ---- Updating from inside the app ----
+
+/// Passed to a new version when it takes the place of an old one.
+pub const UPDATED: &str = "--updated";
+/// Then it stays in the tray, because the old one was there too.
+pub const HIDDEN: &str = "--hidden";
+
+/// Where a new version waits before it takes the place of the old one.
+pub fn new_app() -> PathBuf {
+    app().with_extension("exe.new")
+}
+
+/// Puts the new version where this one is and starts it. Windows lets a program move while it's running, so this one
+/// carries on until the new one closes it. If that doesn't happen, everything goes back to how it was, and this says
+/// what went wrong.
+pub fn switch_to_new(is_hidden: bool) -> String {
+    const FAILED: &str = "Windows didn't let it put the new version in place. You still have the old one.";
+    let app = app();
+    let Ok(old) = move_away(&app) else { return FAILED.into() };
+    let go_back = || {
+        let _ = fs::remove_file(&app);
+        let _ = fs::rename(&old, &app);
+    };
+    if fs::rename(new_app(), &app).is_err() {
+        go_back();
+        return FAILED.into();
+    }
+    let started = Command::new(&app).args([UPDATED, HIDDEN].into_iter().take(1 + is_hidden as usize)).spawn();
+    if let Ok(mut new) = started {
+        for _ in 0..120 {
+            if !matches!(new.try_wait(), Ok(None)) {
+                break; // it stopped by itself, so something is wrong with it
+            }
+            sleep(Duration::from_millis(250));
+        }
+        let _ = new.kill();
+        let _ = new.wait();
+    }
+    go_back();
+    "The new version didn't start, so you still have the old one.".into()
+}
+
+/// The first thing a new version does: close the old one and take its place in Windows' list of apps. False if the old
+/// one is still there.
+pub fn take_over() -> bool {
+    let is_alone = close_running_copy().is_ok();
+    if is_alone {
+        add_to_apps_list();
+    }
+    is_alone
 }
 
 // ---- Removing ----
@@ -208,6 +279,7 @@ pub fn remove(also_settings: bool) -> std::result::Result<bool, String> {
         system::write(&next_sign_in(), "GlowUI", Value::Text(format!("cmd.exe /d /c rmdir /s /q \"{}\"", helper.display())));
     }
     system::remove_all(&apps_list());
+    clear_leftovers();
     Ok(!left_some)
 }
 
@@ -217,7 +289,7 @@ pub fn delete_app_after_closing() {
     let (app, folder) = (app(), folder());
     let (app, folder) = (app.display(), folder.display());
     let command = format!("for /l %i in (1,1,20) do (del /f /q \"{app}\" & if exist \"{app}\" (ping -n 2 127.0.0.1 >nul) else (rmdir \"{folder}\" & exit))");
-    let _ = Command::new("cmd.exe").raw_arg(format!("/d /c \"{command}\"")).creation_flags(HIDDEN).current_dir(std::env::temp_dir()).spawn();
+    let _ = Command::new("cmd.exe").raw_arg(format!("/d /c \"{command}\"")).creation_flags(NO_WINDOW).current_dir(std::env::temp_dir()).spawn();
 }
 
 // ---- Closing the copy that's running now ----
@@ -261,7 +333,8 @@ pub fn close_glowbar() -> bool {
 
 fn close_running_copy() -> std::result::Result<(), String> {
     if has(CLOSE_SIGNAL, true).is_some() {
-        for _ in 0..50 {
+        // It puts everything back to normal first, and Windows can be busy.
+        for _ in 0..80 {
             if has(OPEN_SIGNAL, false) == Some(false) {
                 return Ok(());
             }

@@ -1,7 +1,7 @@
 //! How GlowUI itself works. This page doesn't wait for Apply.
 
 use super::*;
-use crate::settings::set_starts_with_windows;
+use crate::{settings::set_starts_with_windows, updates::Updates};
 
 impl MainView {
     fn save_start(&self) {
@@ -28,6 +28,11 @@ impl MainView {
         }
         ui.enabled(self.starts, |ui| is_changed |= ui.switch_row(row(&mut y), "\u{E890}", "Start hidden", "Only the icon near the clock", &mut settings.start_hidden));
         is_changed |= ui.switch_row(row(&mut y), "\u{E8BB}", "Keep running when closed", "Your look needs GlowUI. If you exit it, everything but your cursors goes back to normal.", &mut settings.keep_running_when_closed);
+        let place = ui.row(row(&mut y), "\u{E895}", "New versions", "Automatic waits until this window is closed", 290.0);
+        if let Some(i) = ui.choices("New versions", rect(place.x, place.middle() - 16.0, place.w, 32.0), &Updates::NAMES, settings.updates.place()) {
+            settings.updates = Updates::ALL[i];
+            is_changed = true;
+        }
 
         y += 14.0;
         ui.heading("This window", "", x, y, w);
@@ -77,7 +82,7 @@ impl MainView {
         y += 14.0;
         ui.heading("About", concat!("GlowUI ", env!("CARGO_PKG_VERSION")), x, y, w);
         y += 30.0;
-        y += ui.paint.paragraph("Made by Glowware. Free and open source. GlowUI only goes online for two things, and only if you use them: lyrics (lrclib.net gets the name of the song and its artist) and the weather (open-meteo.com gets the name of your town).", rect(x, y, w, 60.0), NORMAL, SOFT) + 16.0;
+        y += ui.paint.paragraph("Made by Glowware. Free and open source. GlowUI asks github.com if there's a new version, unless you switch that off. It goes online for two more things, and only if you use them: lyrics (lrclib.net gets the name of the song and its artist) and the weather (open-meteo.com gets the name of your town).", rect(x, y, w, 80.0), NORMAL, SOFT) + 16.0;
         let reset = rect(x, y, ui.button_width("Reset this page"), 32.0);
         if ui.button("Reset this page", reset) {
             settings.reset();

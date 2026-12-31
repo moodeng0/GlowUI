@@ -11,6 +11,7 @@ mod system;
 mod taskbar;
 mod tray;
 mod ui;
+mod updates;
 mod views;
 
 fn main() {

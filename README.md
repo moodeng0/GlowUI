@@ -106,12 +106,13 @@ Task Manager runs as administrator, so a normal program can't reach it. If you t
 
 ## Privacy
 
-GlowUI has no tracking and no accounts. It only goes online for two things, and both are off until you use them:
+GlowUI has no tracking and no accounts. It goes online for three things. You can switch off the first in the settings, and the other two are off until you use them:
 
+- **New versions.** Once an hour, GlowUI asks GitHub if there's a newer version. That question says nothing about you or your PC. It downloads the new version if you say yes or picked **Automatic**.
 - **Lyrics.** [LRCLIB](https://lrclib.net) gets the name and artist of the song that's playing.
 - **The weather widget.** [Open-Meteo](https://open-meteo.com) gets the name of the town you typed in, and then its place on the map.
 
-Like any website, both can see your internet address. Everything else stays on your PC.
+Like any website, these can see your internet address. Everything else stays on your PC.
 
 ## Build from source
 
